@@ -368,33 +368,6 @@ export function resetRealDataToFirstUse(): {
 }
 
 /**
- * Resets all app user data (both real and test datasets) to fresh test-mode sample data.
- */
-export function resetAllDataToSampleData(): {
-  pumpState: PumpState;
-  events: LogEvent[];
-  settings: RateSettings;
-} {
-  const realPumpState = generateDefaultTestPumpState();
-  const realEvents = generateTestEvents();
-  const settings = {...DEFAULT_SETTINGS};
-
-  saveCurrentPumpState(realPumpState, false);
-  saveCurrentEvents(realEvents, false);
-  saveCurrentSettings(settings, false);
-
-  const testPumpState = generateDefaultTestPumpState();
-  const testEvents = generateTestEvents();
-  saveCurrentPumpState(testPumpState, true);
-  saveCurrentEvents(testEvents, true);
-  saveCurrentSettings(settings, true);
-
-  setTestModeActive(false);
-
-  return {pumpState: realPumpState, events: realEvents, settings};
-}
-
-/**
  * Calculates current syringe level based on elapsed time and extra doses.
  * Returns volume remaining (ml) out of 10.0 ml.
  */

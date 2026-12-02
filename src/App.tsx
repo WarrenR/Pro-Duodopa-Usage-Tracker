@@ -24,17 +24,33 @@ import {
   switchMode,
   resetTestScenario,
   resetRealDataToFirstUse,
-  resetAllDataToSampleData,
+  generateDefaultRealPumpState,
+  DEFAULT_SETTINGS,
 } from './services/storage';
 
-// Initialize / reset user data to sample data from test mode
+// Initialize real data for first-time use
 function ensureInitialized(): boolean {
   const initializedKey = 'produodopa_real_initialized_v2';
   const sampleResetKey = 'produodopa_reset_to_sample_v3';
-  if (!localStorage.getItem(sampleResetKey)) {
-    resetAllDataToSampleData();
+
+  // Undo prior sample-data reset if it ran in this browser
+  if (localStorage.getItem(sampleResetKey)) {
+    resetRealDataToFirstUse();
+    localStorage.setItem('produodopa_is_test_mode_v2', 'false');
+    localStorage.removeItem(sampleResetKey);
     localStorage.setItem(initializedKey, 'true');
-    localStorage.setItem(sampleResetKey, 'true');
+    return false;
+  }
+
+  if (!localStorage.getItem(initializedKey)) {
+    // First deployment: full syringe, no historic data, stopped state
+    const realPumpState = generateDefaultRealPumpState();
+    localStorage.setItem('produodopa_real_pump_state_v2', JSON.stringify(realPumpState));
+    localStorage.setItem('produodopa_real_events_v2', JSON.stringify([]));
+    localStorage.setItem('produodopa_real_settings_v2', JSON.stringify(DEFAULT_SETTINGS));
+    localStorage.setItem(initializedKey, 'true');
+    // Ensure test mode is off by default
+    localStorage.setItem('produodopa_is_test_mode_v2', 'false');
     return false;
   }
   return isTestModeActive();
