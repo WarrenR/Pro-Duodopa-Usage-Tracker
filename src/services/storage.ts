@@ -368,6 +368,33 @@ export function resetRealDataToFirstUse(): {
 }
 
 /**
+ * Resets all app user data (both real and test datasets) to fresh test-mode sample data.
+ */
+export function resetAllDataToSampleData(): {
+  pumpState: PumpState;
+  events: LogEvent[];
+  settings: RateSettings;
+} {
+  const realPumpState = generateDefaultTestPumpState();
+  const realEvents = generateTestEvents();
+  const settings = {...DEFAULT_SETTINGS};
+
+  saveCurrentPumpState(realPumpState, false);
+  saveCurrentEvents(realEvents, false);
+  saveCurrentSettings(settings, false);
+
+  const testPumpState = generateDefaultTestPumpState();
+  const testEvents = generateTestEvents();
+  saveCurrentPumpState(testPumpState, true);
+  saveCurrentEvents(testEvents, true);
+  saveCurrentSettings(settings, true);
+
+  setTestModeActive(false);
+
+  return {pumpState: realPumpState, events: realEvents, settings};
+}
+
+/**
  * Calculates current syringe level based on elapsed time and extra doses.
  * Returns volume remaining (ml) out of 10.0 ml.
  */
@@ -536,6 +563,10 @@ export function getHistoricDayRecords(events: LogEvent[], settings: RateSettings
       record.extraDosesMl += amt;
       record.extraDoseCount += 1;
     }
+
+    if (ev.type === 'unrecorded_pause' && ev.details.pauseDurationMinutes) {
+      record.runningHours = Math.max(0, record.runningHours - ev.details.pauseDurationMinutes / 60);
+    }
   });
 
   const result: DayUsageRecord[] = [];
@@ -703,7 +734,7 @@ export function exportToCSV(
   rows.push('');
   // SECTION 3: DETAILED AUDIT TRAIL OF ALL EVENTS (UP TO 90 DAYS)
   rows.push('--- CLINICAL LOG OF EVENTS & AUDIT TRAIL ---');
-  rows.push('Event ID,Timestamp,Effective Time,Event Type,Rate Level,Rate (ml/h),Dose (ml),ON/OFF State,Notes,Undone Event ID,Syringe Capacity,Cannula Day,Previous Rate Level,Previous Rate Value');
+  rows.push('Event ID,Timestamp,Effective Time,Event Type,Rate Level,Rate (ml/h),Dose (ml),ON/OFF State,Notes,Undone Event ID,Syringe Capacity,Cannula Day,Previous Rate Level,Previous Rate Value,Priming Volume (ml),Pause Start Time,Pause End Time,Pause Duration (mins)');
 
   // Filter events to max 90 days
   const cutoffTime = now.getTime() - 90 * 24 * 3600 * 1000;
@@ -725,9 +756,13 @@ export function exportToCSV(
     const canDay = ev.details.cannulaDay !== undefined ? ev.details.cannulaDay : '';
     const prevLevel = ev.details.previousRateLevel || '';
     const prevRate = ev.details.previousRateValue !== undefined ? ev.details.previousRateValue : '';
+    const primingVol = ev.details.primingVolume !== undefined ? ev.details.primingVolume : '';
+    const pauseStart = ev.details.pauseStartTime || '';
+    const pauseEnd = ev.details.pauseEndTime || '';
+    const pauseDuration = ev.details.pauseDurationMinutes !== undefined ? ev.details.pauseDurationMinutes : '';
 
     rows.push(
-      `"${ev.id}","${ev.timestamp}","${ev.effectiveTime || ev.timestamp}","${type}","${rateLevel}","${rateValue}","${doseAmt}","${onOff}","${cleanNote}","${undoneId}","${syrCap}","${canDay}","${prevLevel}","${prevRate}"`
+      `"${ev.id}","${ev.timestamp}","${ev.effectiveTime || ev.timestamp}","${type}","${rateLevel}","${rateValue}","${doseAmt}","${onOff}","${cleanNote}","${undoneId}","${syrCap}","${canDay}","${prevLevel}","${prevRate}","${primingVol}","${pauseStart}","${pauseEnd}","${pauseDuration}"`
     );
   });
 
@@ -824,6 +859,10 @@ export function parseImportCSV(csvText: string): CSVImportResult {
             const cannulaDay = row[11] ? parseInt(row[11], 10) : undefined;
             const previousRateLevel = (row[12] || '').trim() as any;
             const previousRateValue = row[13] ? parseFloat(row[13]) : undefined;
+            const primingVolume = row[14] ? parseFloat(row[14]) : undefined;
+            const pauseStartTime = (row[15] || '').trim() || undefined;
+            const pauseEndTime = (row[16] || '').trim() || undefined;
+            const pauseDurationMinutes = row[17] ? parseInt(row[17], 10) : undefined;
 
             if (id && timestamp) {
               parsedEvents.push({
@@ -835,6 +874,7 @@ export function parseImportCSV(csvText: string): CSVImportResult {
                   rateLevel: rateLevel || undefined,
                   rateValue: !isNaN(rateValue as number) ? rateValue : undefined,
                   doseAmount: !isNaN(doseAmount as number) ? doseAmount : undefined,
+                  primingVolume: !isNaN(primingVolume as number) ? primingVolume : undefined,
                   onOffStatus,
                   noteText: noteText || undefined,
                   undoneEventId,
@@ -842,6 +882,9 @@ export function parseImportCSV(csvText: string): CSVImportResult {
                   cannulaDay: !isNaN(cannulaDay as number) ? cannulaDay : undefined,
                   previousRateLevel: previousRateLevel || undefined,
                   previousRateValue: !isNaN(previousRateValue as number) ? previousRateValue : undefined,
+                  pauseStartTime,
+                  pauseEndTime,
+                  pauseDurationMinutes: !isNaN(pauseDurationMinutes as number) ? pauseDurationMinutes : undefined,
                 },
               });
             }

@@ -24,22 +24,17 @@ import {
   switchMode,
   resetTestScenario,
   resetRealDataToFirstUse,
-  generateDefaultRealPumpState,
-  DEFAULT_SETTINGS,
+  resetAllDataToSampleData,
 } from './services/storage';
 
-// Initialize real data for first-time use
+// Initialize / reset user data to sample data from test mode
 function ensureInitialized(): boolean {
   const initializedKey = 'produodopa_real_initialized_v2';
-  if (!localStorage.getItem(initializedKey)) {
-    // First deployment: full syringe, no historic data, stopped state
-    const realPumpState = generateDefaultRealPumpState();
-    localStorage.setItem('produodopa_real_pump_state_v2', JSON.stringify(realPumpState));
-    localStorage.setItem('produodopa_real_events_v2', JSON.stringify([]));
-    localStorage.setItem('produodopa_real_settings_v2', JSON.stringify(DEFAULT_SETTINGS));
+  const sampleResetKey = 'produodopa_reset_to_sample_v3';
+  if (!localStorage.getItem(sampleResetKey)) {
+    resetAllDataToSampleData();
     localStorage.setItem(initializedKey, 'true');
-    // Ensure test mode is off by default
-    localStorage.setItem('produodopa_is_test_mode_v2', 'false');
+    localStorage.setItem(sampleResetKey, 'true');
     return false;
   }
   return isTestModeActive();

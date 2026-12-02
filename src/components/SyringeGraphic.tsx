@@ -5,7 +5,7 @@
 
 import React from 'react';
 import {AlertCircle, RefreshCw, Clock, Droplets} from 'lucide-react';
-import {format24HourTime, formatDDMMYYYY} from '../types/produodopa';
+import {format24HourTime, formatDDMMYYYY, PRIMING_CYCLE_VOLUME_ML} from '../types/produodopa';
 
 interface SyringeGraphicProps {
   remainingMl: number;
@@ -16,6 +16,7 @@ interface SyringeGraphicProps {
   hoursElapsedSinceChange: number;
   lastSyringeChange: string;
   onChangeSyringe: () => void;
+  onRecordPrimingCycle: () => void;
   isRunning: boolean;
 }
 
@@ -26,6 +27,7 @@ export const SyringeGraphic: React.FC<SyringeGraphicProps> = ({
   hoursElapsedSinceChange,
   lastSyringeChange,
   onChangeSyringe,
+  onRecordPrimingCycle,
   isRunning,
 }) => {
   const isOver24Hours = hoursElapsedSinceChange >= 24;
@@ -207,6 +209,19 @@ export const SyringeGraphic: React.FC<SyringeGraphicProps> = ({
             <RefreshCw className="w-4 h-4" />
             <span>Change Syringe (New 10 ml)</span>
           </button>
+
+          {/* Priming Cycle Action Button (only appears when pump is paused/stopped) */}
+          {!isRunning && (
+            <button
+              onClick={onRecordPrimingCycle}
+              disabled={remainingMl <= 0}
+              className="w-full min-h-[48px] py-3 px-4 rounded-xl font-bold text-sm text-sky-800 dark:text-sky-200 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/70 border border-sky-300 dark:border-sky-700 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-2xs cursor-pointer"
+              title={`Deduct ${PRIMING_CYCLE_VOLUME_ML} ml for a priming cycle while pump is paused`}
+            >
+              <Droplets className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <span>Priming Cycle ({PRIMING_CYCLE_VOLUME_ML.toFixed(1)} ml)</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

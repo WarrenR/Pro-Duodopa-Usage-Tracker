@@ -25,6 +25,8 @@ export interface PumpState {
   lastTickTimestamp: string; // ISO timestamp used for incremental integration
 }
 
+export const PRIMING_CYCLE_VOLUME_ML = 0.6;
+
 export type EventType =
   | 'rate_change'
   | 'extra_dose'
@@ -32,6 +34,8 @@ export type EventType =
   | 'pump_start'
   | 'pump_stop'
   | 'syringe_change'
+  | 'priming_cycle'
+  | 'unrecorded_pause'
   | 'cannula_change'
   | 'symptom_note';
 
@@ -48,11 +52,15 @@ export interface LogEvent {
     previousRateLevel?: RateLevel;
     previousRateValue?: number;
     doseAmount?: number; // ml
+    primingVolume?: number; // ml (0.6 ml per priming cycle)
     undoneEventId?: string;
     noteText?: string;
     onOffStatus?: OnOffStatus;
     syringeCapacity?: number; // ml (10)
     cannulaDay?: number; // 1, 2, 3+
+    pauseStartTime?: string; // ISO timestamp for retrospective unrecorded pause
+    pauseEndTime?: string; // ISO timestamp for retrospective unrecorded restart
+    pauseDurationMinutes?: number; // duration in minutes
   };
 }
 

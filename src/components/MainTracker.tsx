@@ -10,6 +10,7 @@ import {
   LogEvent,
   RateLevel,
   OnOffStatus,
+  PRIMING_CYCLE_VOLUME_ML,
   format24HourTime,
   formatDDMMYYYY,
 } from '../types/produodopa';
@@ -28,7 +29,7 @@ import {
   Clock,
   Gauge,
   CheckCircle,
-  Sliders,
+  PauseCircle,
   AlertCircle,
 } from 'lucide-react';
 
@@ -65,8 +66,14 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
   const [noteTimeStr, setNoteTimeStr] = useState<string>(format24HourTime(new Date()));
   const [noteSaveSuccess, setNoteSaveSuccess] = useState(false);
 
-  // Undo confirmation toast
-  const [undoToast, setUndoToast] = useState<string | null>(null);
+  // Unrecorded pump pause form state
+  const [pauseStartTimeStr, setPauseStartTimeStr] = useState<string>('');
+  const [pauseEndTimeStr, setPauseEndTimeStr] = useState<string>('');
+  const [adjustSyringeForPause, setAdjustSyringeForPause] = useState<boolean>(true);
+  const [pauseSaveSuccess, setPauseSaveSuccess] = useState(false);
+
+  // Action / Undo confirmation toast
+  const [toast, setToast] = useState<{message: string; showExtraDoseUndo?: boolean} | null>(null);
 
   // Today's extra doses summary
   const todayExtra = getTodayExtraDoses(events);
@@ -163,8 +170,11 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
     };
     onUpdatePumpState(updatedState);
 
-    setUndoToast(`Extra dose of ${doseAmount} ml recorded. Undo is available.`);
-    setTimeout(() => setUndoToast(null), 8000);
+    setToast({
+      message: `Extra dose of ${doseAmount} ml recorded. Undo is available.`,
+      showExtraDoseUndo: true,
+    });
+    setTimeout(() => setToast(null), 8000);
   };
 
   // Handle Undo Extra Dose
@@ -182,14 +192,15 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
     onUpdatePumpState(updatedState);
 
     onUndoExtraDose(eventIdToUndo);
-    setUndoToast('Extra dose was successfully undone and volume refunded.');
-    setTimeout(() => setUndoToast(null), 4000);
+    setToast({message: 'Extra dose was successfully undone and volume refunded.'});
+    setTimeout(() => setToast(null), 4000);
   };
 
-  // Handle Syringe Change
+  // Handle Syringe Change (includes 0.6 ml priming cycle deduction -> 9.40 ml remaining)
   const handleChangeSyringe = () => {
+    const remainingAfterPrime = (10 - PRIMING_CYCLE_VOLUME_ML).toFixed(2);
     const confirmChange = window.confirm(
-      'Confirm Syringe Change: This resets syringe volume to a full 10.0 ml and resets the 24-hour elapsed timer. Proceed?'
+      `Confirm Syringe Change: This replaces the syringe with a fresh 10.0 ml syringe, deducts ${PRIMING_CYCLE_VOLUME_ML.toFixed(1)} ml for the priming cycle (${remainingAfterPrime} ml remaining), and resets the 24-hour elapsed timer. Proceed?`
     );
     if (!confirmChange) return;
 
@@ -197,7 +208,7 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
     const updatedState: PumpState = {
       ...pumpState,
       lastSyringeChange: nowIso,
-      syringeInfusedVolume: 0,
+      syringeInfusedVolume: PRIMING_CYCLE_VOLUME_ML,
       lastTickTimestamp: nowIso,
     };
     onUpdatePumpState(updatedState);
@@ -209,8 +220,48 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
       type: 'syringe_change',
       details: {
         syringeCapacity: 10,
+        primingVolume: PRIMING_CYCLE_VOLUME_ML,
       },
     });
+
+    setToast({
+      message: `New 10.0 ml syringe set (${PRIMING_CYCLE_VOLUME_ML.toFixed(1)} ml priming deducted · ${remainingAfterPrime} ml remaining).`,
+    });
+    setTimeout(() => setToast(null), 5000);
+  };
+
+  // Handle Priming Cycle (0.6 ml) while pump is paused/stopped
+  const handleRecordPrimingCycle = () => {
+    if (pumpState.isRunning) return;
+
+    const nowIso = new Date().toISOString();
+    const newConsumed = Math.min(
+      10.0,
+      Math.round((pumpState.syringeInfusedVolume + PRIMING_CYCLE_VOLUME_ML) * 100) / 100
+    );
+
+    const updatedState: PumpState = {
+      ...pumpState,
+      syringeInfusedVolume: newConsumed,
+      lastTickTimestamp: nowIso,
+    };
+    onUpdatePumpState(updatedState);
+
+    onAddEvent({
+      id: `evt_prime_${Date.now()}`,
+      timestamp: nowIso,
+      effectiveTime: nowIso,
+      type: 'priming_cycle',
+      details: {
+        doseAmount: PRIMING_CYCLE_VOLUME_ML,
+        primingVolume: PRIMING_CYCLE_VOLUME_ML,
+      },
+    });
+
+    setToast({
+      message: `Priming cycle recorded (${PRIMING_CYCLE_VOLUME_ML.toFixed(1)} ml deducted from current syringe).`,
+    });
+    setTimeout(() => setToast(null), 5000);
   };
 
   // Handle Cannula Change
@@ -283,17 +334,134 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
     }
   };
 
+  // Compute retrospective unrecorded pause elapsed duration & optional syringe adjustment
+  const computePauseDetails = () => {
+    if (!pauseStartTimeStr || !pauseEndTimeStr) {
+      return {
+        bothSelected: false,
+        isValid: false,
+        durationMinutes: 0,
+        formattedDuration: '',
+        pauseDate: null as Date | null,
+        restartDate: null as Date | null,
+        estimatedRefundMl: 0,
+      };
+    }
+
+    const [sh, sm] = pauseStartTimeStr.split(':').map((n) => parseInt(n, 10));
+    const [eh, em] = pauseEndTimeStr.split(':').map((n) => parseInt(n, 10));
+    if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) {
+      return {
+        bothSelected: true,
+        isValid: false,
+        durationMinutes: 0,
+        formattedDuration: '',
+        pauseDate: null as Date | null,
+        restartDate: null as Date | null,
+        estimatedRefundMl: 0,
+      };
+    }
+
+    const pauseDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), sh, sm, 0, 0);
+    const restartDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), eh, em, 0, 0);
+    const durationMinutes = Math.round((restartDate.getTime() - pauseDate.getTime()) / (60 * 1000));
+
+    if (durationMinutes <= 0) {
+      return {
+        bothSelected: true,
+        isValid: false,
+        durationMinutes,
+        formattedDuration: '',
+        pauseDate,
+        restartDate,
+        estimatedRefundMl: 0,
+      };
+    }
+
+    const hrs = Math.floor(durationMinutes / 60);
+    const mins = durationMinutes % 60;
+    const formattedDuration = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+
+    // Calculate overlap with current syringe window to optionally refund uninfused volume
+    const syringeStartMs = new Date(pumpState.lastSyringeChange).getTime();
+    const overlapStartMs = Math.max(pauseDate.getTime(), syringeStartMs);
+    const overlapEndMs = Math.min(restartDate.getTime(), now.getTime());
+    let estimatedRefundMl = 0;
+    if (overlapEndMs > overlapStartMs && pumpState.syringeInfusedVolume > 0) {
+      const overlapHours = (overlapEndMs - overlapStartMs) / (3600 * 1000);
+      estimatedRefundMl = Math.min(
+        pumpState.syringeInfusedVolume,
+        Math.round(overlapHours * pumpState.currentRate * 100) / 100
+      );
+    }
+
+    return {
+      bothSelected: true,
+      isValid: true,
+      durationMinutes,
+      formattedDuration,
+      pauseDate,
+      restartDate,
+      estimatedRefundMl,
+    };
+  };
+
+  const pauseDetails = computePauseDetails();
+
+  // Handle saving retrospective unrecorded pump pause
+  const handleSaveUnrecordedPause = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pauseDetails.isValid || !pauseDetails.pauseDate || !pauseDetails.restartDate) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let refundedMl = 0;
+
+    if (adjustSyringeForPause && pauseDetails.estimatedRefundMl > 0) {
+      refundedMl = pauseDetails.estimatedRefundMl;
+      const updatedConsumed = Math.max(
+        0,
+        Math.round((pumpState.syringeInfusedVolume - refundedMl) * 100) / 100
+      );
+      onUpdatePumpState({
+        ...pumpState,
+        syringeInfusedVolume: updatedConsumed,
+        lastTickTimestamp: nowIso,
+      });
+    }
+
+    onAddEvent({
+      id: `evt_pause_${Date.now()}`,
+      timestamp: nowIso,
+      effectiveTime: pauseDetails.pauseDate.toISOString(),
+      type: 'unrecorded_pause',
+      details: {
+        pauseStartTime: pauseDetails.pauseDate.toISOString(),
+        pauseEndTime: pauseDetails.restartDate.toISOString(),
+        pauseDurationMinutes: pauseDetails.durationMinutes,
+        rateValue: pumpState.currentRate,
+        doseAmount: refundedMl > 0 ? refundedMl : undefined,
+      },
+    });
+
+    setPauseStartTimeStr('');
+    setPauseEndTimeStr('');
+    setPauseSaveSuccess(true);
+    setTimeout(() => setPauseSaveSuccess(false), 4000);
+  };
+
   // Filter today's events for the feed
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
   const todayEvents = events.filter((e) => new Date(e.timestamp) >= startOfToday);
 
   return (
     <div className="space-y-6">
-      {/* Undo Notification Banner */}
-      {undoToast && (
+      {/* Action / Undo Notification Banner */}
+      {toast && (
         <div className="bg-sky-50 dark:bg-sky-950/80 border border-sky-300 dark:border-sky-800 text-sky-900 dark:text-sky-200 p-3.5 rounded-xl flex items-center justify-between text-sm shadow-sm animate-fade-in">
-          <span>{undoToast}</span>
-          {todayExtra.lastActiveEventId && (
+          <span>{toast.message}</span>
+          {toast.showExtraDoseUndo && todayExtra.lastActiveEventId && (
             <button
               onClick={handleUndo}
               className="ml-3 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-medium text-xs flex items-center gap-1 cursor-pointer shrink-0"
@@ -562,6 +730,7 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
           hoursElapsedSinceChange={syringeStatus.hoursElapsedSinceChange}
           lastSyringeChange={pumpState.lastSyringeChange}
           onChangeSyringe={handleChangeSyringe}
+          onRecordPrimingCycle={handleRecordPrimingCycle}
           isRunning={pumpState.isRunning}
         />
 
@@ -689,6 +858,123 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
         </form>
       </div>
 
+      {/* Record Unrecorded Pump Pause (Retrospective Stopped Period) */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <PauseCircle className="w-5 h-5 text-rose-600 dark:text-rose-400" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Record Unrecorded Pump Pause
+            </h2>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Retrospective (24h format)
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Log a period earlier today when the pump was stopped or paused without being recorded at the time.
+        </p>
+
+        <form onSubmit={handleSaveUnrecordedPause} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
+            {/* Time of pause */}
+            <div className="sm:col-span-4 space-y-1">
+              <label
+                htmlFor="unrecorded-pause-start"
+                className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+              >
+                Time of pause
+              </label>
+              <input
+                id="unrecorded-pause-start"
+                type="time"
+                value={pauseStartTimeStr}
+                onChange={(e) => setPauseStartTimeStr(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-sm focus:border-sky-500"
+              />
+            </div>
+
+            {/* Time of restart */}
+            <div className="sm:col-span-4 space-y-1">
+              <label
+                htmlFor="unrecorded-pause-end"
+                className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+              >
+                Time of restart
+              </label>
+              <input
+                id="unrecorded-pause-end"
+                type="time"
+                value={pauseEndTimeStr}
+                onChange={(e) => setPauseEndTimeStr(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-sm focus:border-sky-500"
+              />
+            </div>
+
+            {/* Submit Button */}
+            <div className="sm:col-span-4">
+              <button
+                type="submit"
+                disabled={!pauseDetails.isValid}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-sm text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm cursor-pointer"
+              >
+                Record Pause
+              </button>
+            </div>
+          </div>
+
+          {/* Time Elapsed Indicator when both times are selected */}
+          {pauseDetails.bothSelected && pauseDetails.isValid && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span className="text-xs font-semibold">
+                    Time Elapsed ({pauseStartTimeStr} – {pauseEndTimeStr}):
+                  </span>
+                </div>
+                <span className="font-mono font-bold text-base text-amber-900 dark:text-amber-100 tabular-nums">
+                  {pauseDetails.formattedDuration}
+                </span>
+              </div>
+
+              {pauseDetails.estimatedRefundMl > 0 && (
+                <label className="flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300 cursor-pointer pt-1 border-t border-amber-200/70 dark:border-amber-800/60">
+                  <input
+                    type="checkbox"
+                    checked={adjustSyringeForPause}
+                    onChange={(e) => setAdjustSyringeForPause(e.target.checked)}
+                    className="w-4 h-4 rounded border-amber-400 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>
+                    Adjust current syringe level for uninfused volume (
+                    <strong className="font-mono tabular-nums">
+                      +{pauseDetails.estimatedRefundMl.toFixed(2)} ml
+                    </strong>
+                    )
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+
+          {pauseDetails.bothSelected && !pauseDetails.isValid && (
+            <div className="flex items-center gap-2 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-800">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>Time of restart must be after time of pause.</span>
+            </div>
+          )}
+
+          {pauseSaveSuccess && (
+            <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5 animate-fade-in">
+              <CheckCircle className="w-4 h-4" />
+              Unrecorded pump pause saved to today's log.
+            </div>
+          )}
+        </form>
+      </div>
+
       {/* Today's Activity Log Feed */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3">
         <div className="flex items-center justify-between">
@@ -745,7 +1031,34 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
                       )}
                       {ev.type === 'syringe_change' && (
                         <span className="text-sky-600 dark:text-sky-400 font-semibold">
-                          Syringe replaced (10 ml fresh)
+                          {ev.details.primingVolume
+                            ? `Syringe replaced (10 ml, primed -${ev.details.primingVolume.toFixed(1)} ml · ${(10 - ev.details.primingVolume).toFixed(1)} ml remaining)`
+                            : 'Syringe replaced (10 ml fresh)'}
+                        </span>
+                      )}
+                      {ev.type === 'priming_cycle' && (
+                        <span className="text-sky-700 dark:text-sky-300 font-semibold">
+                          Priming cycle recorded (-{(ev.details.primingVolume ?? ev.details.doseAmount ?? PRIMING_CYCLE_VOLUME_ML).toFixed(1)} ml)
+                        </span>
+                      )}
+                      {ev.type === 'unrecorded_pause' && (
+                        <span className="text-rose-700 dark:text-rose-400 font-semibold">
+                          Unrecorded pause:{' '}
+                          {ev.details.pauseStartTime ? format24HourTime(ev.details.pauseStartTime) : '--:--'}
+                          {' – '}
+                          {ev.details.pauseEndTime ? format24HourTime(ev.details.pauseEndTime) : '--:--'}
+                          {ev.details.pauseDurationMinutes !== undefined && (
+                            <span className="font-mono ml-1">
+                              ({Math.floor(ev.details.pauseDurationMinutes / 60) > 0
+                                ? `${Math.floor(ev.details.pauseDurationMinutes / 60)}h ${ev.details.pauseDurationMinutes % 60}m`
+                                : `${ev.details.pauseDurationMinutes}m`})
+                            </span>
+                          )}
+                          {ev.details.doseAmount ? (
+                            <span className="font-normal text-slate-500 dark:text-slate-400 ml-1">
+                              · +{ev.details.doseAmount.toFixed(2)} ml syringe adj.
+                            </span>
+                          ) : null}
                         </span>
                       )}
                       {ev.type === 'cannula_change' && (

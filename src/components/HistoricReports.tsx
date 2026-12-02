@@ -8,6 +8,7 @@ import {
   RateSettings,
   PumpState,
   LogEvent,
+  PRIMING_CYCLE_VOLUME_ML,
   format24HourTime,
   formatDDMMYYYY,
 } from '../types/produodopa';
@@ -30,6 +31,7 @@ import {
   RefreshCw,
   CheckCircle,
   AlertTriangle,
+  PauseCircle,
   X,
 } from 'lucide-react';
 
@@ -362,7 +364,37 @@ export const HistoricReports: React.FC<HistoricReportsProps> = ({
                         {ev.type === 'syringe_change' && (
                           <div className="text-sky-700 dark:text-sky-300 font-medium flex items-center gap-1.5">
                             <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Syringe changed (10.0 ml fresh syringe)</span>
+                            <span>
+                              {ev.details.primingVolume
+                                ? `Syringe changed (10.0 ml, primed -${ev.details.primingVolume.toFixed(1)} ml · ${(10 - ev.details.primingVolume).toFixed(1)} ml remaining)`
+                                : 'Syringe changed (10.0 ml fresh syringe)'}
+                            </span>
+                          </div>
+                        )}
+                        {ev.type === 'priming_cycle' && (
+                          <div className="text-sky-700 dark:text-sky-300 font-medium flex items-center gap-1.5">
+                            <Droplets className="w-3.5 h-3.5" />
+                            <span>
+                              Priming cycle recorded (-{(ev.details.primingVolume ?? ev.details.doseAmount ?? PRIMING_CYCLE_VOLUME_ML).toFixed(1)} ml)
+                            </span>
+                          </div>
+                        )}
+                        {ev.type === 'unrecorded_pause' && (
+                          <div className="text-rose-700 dark:text-rose-300 font-semibold flex items-center gap-1.5 flex-wrap">
+                            <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Unrecorded pump pause:{' '}
+                              {ev.details.pauseStartTime ? format24HourTime(ev.details.pauseStartTime) : '--:--'}
+                              {' – '}
+                              {ev.details.pauseEndTime ? format24HourTime(ev.details.pauseEndTime) : '--:--'}
+                              {ev.details.pauseDurationMinutes !== undefined && (
+                                <span className="font-mono ml-1">
+                                  ({Math.floor(ev.details.pauseDurationMinutes / 60) > 0
+                                    ? `${Math.floor(ev.details.pauseDurationMinutes / 60)}h ${ev.details.pauseDurationMinutes % 60}m`
+                                    : `${ev.details.pauseDurationMinutes}m`})
+                                </span>
+                              )}
+                            </span>
                           </div>
                         )}
                         {ev.type === 'cannula_change' && (
