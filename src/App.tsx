@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, {useState, useEffect} from 'react';
+import React, {useState, useEffect, useRef} from 'react';
 import {Header} from './components/Header';
 import {MainTracker} from './components/MainTracker';
 import {HistoricReports} from './components/HistoricReports';
@@ -14,91 +14,121 @@ import {
   LogEvent,
 } from './types/produodopa';
 import {
+  initializeStorageIfNeeded,
   isTestModeActive,
+  setTestModeActive,
   loadCurrentSettings,
   saveCurrentSettings,
   loadCurrentPumpState,
   saveCurrentPumpState,
   loadCurrentEvents,
   saveCurrentEvents,
+  reconcilePumpState,
   switchMode,
   resetTestScenario,
   resetRealDataToFirstUse,
-  generateDefaultRealPumpState,
-  DEFAULT_SETTINGS,
 } from './services/storage';
 
-// Initialize real data for first-time use
-function ensureInitialized(): boolean {
-  const initializedKey = 'produodopa_real_initialized_v2';
-  const sampleResetKey = 'produodopa_reset_to_sample_v3';
-
-  // Undo prior sample-data reset if it ran in this browser
-  if (localStorage.getItem(sampleResetKey)) {
-    resetRealDataToFirstUse();
-    localStorage.setItem('produodopa_is_test_mode_v2', 'false');
-    localStorage.removeItem(sampleResetKey);
-    localStorage.setItem(initializedKey, 'true');
-    return false;
-  }
-
-  if (!localStorage.getItem(initializedKey)) {
-    // First deployment: full syringe, no historic data, stopped state
-    const realPumpState = generateDefaultRealPumpState();
-    localStorage.setItem('produodopa_real_pump_state_v2', JSON.stringify(realPumpState));
-    localStorage.setItem('produodopa_real_events_v2', JSON.stringify([]));
-    localStorage.setItem('produodopa_real_settings_v2', JSON.stringify(DEFAULT_SETTINGS));
-    localStorage.setItem(initializedKey, 'true');
-    // Ensure test mode is off by default
-    localStorage.setItem('produodopa_is_test_mode_v2', 'false');
-    return false;
-  }
-  return isTestModeActive();
+// Load currently active dataset from localStorage once on startup without overwriting existing data
+function loadInitialActiveData(): {
+  isTestMode: boolean;
+  settings: RateSettings;
+  pumpState: PumpState;
+  events: LogEvent[];
+} {
+  const activeTestMode = initializeStorageIfNeeded();
+  const activeSettings = loadCurrentSettings(activeTestMode);
+  const activePumpState = loadCurrentPumpState(activeTestMode);
+  const activeEvents = loadCurrentEvents(activeTestMode);
+  return {
+    isTestMode: activeTestMode,
+    settings: activeSettings,
+    pumpState: activePumpState,
+    events: activeEvents,
+  };
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'main' | 'history' | 'settings'>('main');
-  const [isTestMode, setIsTestMode] = useState<boolean>(() => ensureInitialized());
-  const [settings, setSettings] = useState<RateSettings>(() => loadCurrentSettings(isTestModeActive()));
-  const [pumpState, setPumpState] = useState<PumpState>(() => loadCurrentPumpState(isTestModeActive()));
-  const [events, setEvents] = useState<LogEvent[]>(() => loadCurrentEvents(isTestModeActive()));
+  const initialDataRef = useRef<ReturnType<typeof loadInitialActiveData> | null>(null);
+  if (initialDataRef.current === null) {
+    initialDataRef.current = loadInitialActiveData();
+  }
+
+  const [isTestMode, setIsTestMode] = useState<boolean>(initialDataRef.current.isTestMode);
+  const [settings, setSettings] = useState<RateSettings>(initialDataRef.current.settings);
+  const [pumpState, setPumpState] = useState<PumpState>(initialDataRef.current.pumpState);
+  const [events, setEvents] = useState<LogEvent[]>(initialDataRef.current.events);
+
+  // Keep a synchronous ref of the currently active data for unload/background flush
+  const activeDataRef = useRef({isTestMode, settings, pumpState, events});
+  activeDataRef.current = {isTestMode, settings, pumpState, events};
 
   // Periodic volume accumulation ticker when pump is running
   useEffect(() => {
     const interval = setInterval(() => {
       setPumpState((prevState) => {
-        if (!prevState.isRunning) {
-          return {
-            ...prevState,
-            lastTickTimestamp: new Date().toISOString(),
-          };
+        const reconciled = reconcilePumpState(prevState);
+        if (prevState.isRunning) {
+          saveCurrentPumpState(reconciled, isTestMode);
         }
-
-        const nowMs = Date.now();
-        const lastTickMs = new Date(prevState.lastTickTimestamp).getTime();
-        const deltaHours = Math.max(0, (nowMs - lastTickMs) / (3600 * 1000));
-
-        // Volume increment = deltaHours * currentRate
-        const deltaMl = deltaHours * prevState.currentRate;
-        const newConsumed = Math.min(10.0, prevState.syringeInfusedVolume + deltaMl);
-
-        const updated: PumpState = {
-          ...prevState,
-          syringeInfusedVolume: newConsumed,
-          lastTickTimestamp: new Date(nowMs).toISOString(),
-        };
-
-        saveCurrentPumpState(updated, isTestMode);
-        return updated;
+        return reconciled;
       });
     }, 5000);
 
     return () => clearInterval(interval);
   }, [isTestMode]);
 
+  // Flush active data to localStorage on reload/close/background, reconcile on return, and sync across tabs
+  useEffect(() => {
+    const flushActiveDataToStorage = () => {
+      const {isTestMode: mode, pumpState: ps, settings: st, events: evs} = activeDataRef.current;
+      const reconciled = reconcilePumpState(ps);
+      setTestModeActive(mode);
+      saveCurrentPumpState(reconciled, mode);
+      saveCurrentSettings(st, mode);
+      saveCurrentEvents(evs, mode);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushActiveDataToStorage();
+      } else if (document.visibilityState === 'visible') {
+        // Reconcile elapsed time immediately when returning to the app
+        setPumpState((prevState) => {
+          const reconciled = reconcilePumpState(prevState);
+          saveCurrentPumpState(reconciled, activeDataRef.current.isTestMode);
+          return reconciled;
+        });
+      }
+    };
+
+    const handleStorageSync = (e: StorageEvent) => {
+      if (!e.key || !e.key.startsWith('produodopa_')) return;
+      const activeMode = isTestModeActive();
+      setIsTestMode(activeMode);
+      setSettings(loadCurrentSettings(activeMode));
+      setPumpState(loadCurrentPumpState(activeMode));
+      setEvents(loadCurrentEvents(activeMode));
+    };
+
+    window.addEventListener('beforeunload', flushActiveDataToStorage);
+    window.addEventListener('pagehide', flushActiveDataToStorage);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleStorageSync);
+
+    return () => {
+      window.removeEventListener('beforeunload', flushActiveDataToStorage);
+      window.removeEventListener('pagehide', flushActiveDataToStorage);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleStorageSync);
+    };
+  }, []);
+
   // Mode toggle handler (Real Data vs Test Data)
   const handleToggleTestMode = (enableTest: boolean) => {
-    const switched = switchMode(enableTest, pumpState, events, settings);
+    const {pumpState: curPs, events: curEvs, settings: curSt} = activeDataRef.current;
+    const switched = switchMode(enableTest, curPs, curEvs, curSt);
     setIsTestMode(enableTest);
     setPumpState(switched.newPumpState);
     setEvents(switched.newEvents);
@@ -126,20 +156,19 @@ export default function App() {
     setSettings(newSettings);
     saveCurrentSettings(newSettings, isTestMode);
 
-    // If current level corresponds to low/base/high, update current rate
-    if (pumpState.currentLevel === 'low') {
-      const updated = {...pumpState, currentRate: newSettings.lowRate};
-      setPumpState(updated);
+    // If current level corresponds to low/base/high, reconcile and update current rate
+    setPumpState((prevState) => {
+      const reconciled = reconcilePumpState(prevState);
+      let nextRate = reconciled.currentRate;
+      if (reconciled.currentLevel === 'low') nextRate = newSettings.lowRate;
+      else if (reconciled.currentLevel === 'base') nextRate = newSettings.baseRate;
+      else if (reconciled.currentLevel === 'high') nextRate = newSettings.highRate;
+      else return reconciled;
+
+      const updated: PumpState = {...reconciled, currentRate: nextRate};
       saveCurrentPumpState(updated, isTestMode);
-    } else if (pumpState.currentLevel === 'base') {
-      const updated = {...pumpState, currentRate: newSettings.baseRate};
-      setPumpState(updated);
-      saveCurrentPumpState(updated, isTestMode);
-    } else if (pumpState.currentLevel === 'high') {
-      const updated = {...pumpState, currentRate: newSettings.highRate};
-      setPumpState(updated);
-      saveCurrentPumpState(updated, isTestMode);
-    }
+      return updated;
+    });
   };
 
   // Save pump state handler
@@ -150,9 +179,11 @@ export default function App() {
 
   // Add event handler
   const handleAddEvent = (event: LogEvent) => {
-    const updated = [event, ...events];
-    setEvents(updated);
-    saveCurrentEvents(updated, isTestMode);
+    setEvents((prev) => {
+      const updated = [event, ...prev];
+      saveCurrentEvents(updated, isTestMode);
+      return updated;
+    });
   };
 
   // Undo extra dose handler
@@ -167,9 +198,11 @@ export default function App() {
         doseAmount: settings.extraDoseAmount,
       },
     };
-    const updated = [undoEvent, ...events];
-    setEvents(updated);
-    saveCurrentEvents(updated, isTestMode);
+    setEvents((prev) => {
+      const updated = [undoEvent, ...prev];
+      saveCurrentEvents(updated, isTestMode);
+      return updated;
+    });
   };
 
   // Import CSV data handler (full state reload from backup)
@@ -178,10 +211,11 @@ export default function App() {
     newSettings: RateSettings,
     newEvents: LogEvent[]
   ) => {
-    setPumpState(newPumpState);
+    const reconciled = reconcilePumpState(newPumpState);
+    setPumpState(reconciled);
     setSettings(newSettings);
     setEvents(newEvents);
-    saveCurrentPumpState(newPumpState, isTestMode);
+    saveCurrentPumpState(reconciled, isTestMode);
     saveCurrentSettings(newSettings, isTestMode);
     saveCurrentEvents(newEvents, isTestMode);
   };

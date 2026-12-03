@@ -192,12 +192,82 @@ export function setTestModeActive(active: boolean): void {
   localStorage.setItem(STORAGE_KEYS.IS_TEST_MODE, active ? 'true' : 'false');
 }
 
-// Load settings based on mode
+/**
+ * Reconciles elapsed infusion volume since lastTickTimestamp when the pump is running,
+ * and advances lastTickTimestamp to now.
+ */
+export function reconcilePumpState(state: PumpState, nowMs: number = Date.now()): PumpState {
+  const nowIso = new Date(nowMs).toISOString();
+  if (!state.isRunning) {
+    return {
+      ...state,
+      lastTickTimestamp: nowIso,
+    };
+  }
+
+  const lastTickMs = new Date(state.lastTickTimestamp).getTime();
+  if (isNaN(lastTickMs) || nowMs <= lastTickMs) {
+    return {
+      ...state,
+      lastTickTimestamp: nowIso,
+    };
+  }
+
+  const deltaHours = Math.max(0, (nowMs - lastTickMs) / (3600 * 1000));
+  const deltaMl = deltaHours * state.currentRate;
+  const newConsumed = Math.min(10.0, Math.max(0, state.syringeInfusedVolume + deltaMl));
+
+  return {
+    ...state,
+    syringeInfusedVolume: newConsumed,
+    lastTickTimestamp: nowIso,
+  };
+}
+
+/**
+ * Non-destructively ensures first-time storage defaults exist without ever overwriting
+ * existing active user data or active mode on reload.
+ */
+export function initializeStorageIfNeeded(): boolean {
+  const hasAnyRealData =
+    localStorage.getItem(STORAGE_KEYS.REAL_PUMP_STATE) !== null ||
+    localStorage.getItem(STORAGE_KEYS.REAL_EVENTS) !== null ||
+    localStorage.getItem(STORAGE_KEYS.REAL_SETTINGS) !== null;
+
+  if (!localStorage.getItem(STORAGE_KEYS.REAL_INITIALIZED) && !hasAnyRealData) {
+    // True first deployment: full syringe, no historic data, stopped state
+    const realPumpState = generateDefaultRealPumpState();
+    saveCurrentPumpState(realPumpState, false);
+    saveCurrentEvents([], false);
+    saveCurrentSettings({...DEFAULT_SETTINGS}, false);
+    localStorage.setItem(STORAGE_KEYS.REAL_INITIALIZED, 'true');
+    if (localStorage.getItem(STORAGE_KEYS.IS_TEST_MODE) === null) {
+      setTestModeActive(false);
+    }
+    return isTestModeActive();
+  }
+
+  // Mark initialized without overwriting any existing data
+  if (!localStorage.getItem(STORAGE_KEYS.REAL_INITIALIZED)) {
+    localStorage.setItem(STORAGE_KEYS.REAL_INITIALIZED, 'true');
+  }
+  if (localStorage.getItem(STORAGE_KEYS.IS_TEST_MODE) === null) {
+    setTestModeActive(false);
+  }
+
+  return isTestModeActive();
+}
+
+// Load settings based on mode (persisting defaults only if missing)
 export function loadCurrentSettings(isTest: boolean): RateSettings {
   const key = isTest ? STORAGE_KEYS.TEST_SETTINGS : STORAGE_KEYS.REAL_SETTINGS;
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return DEFAULT_SETTINGS;
+    if (!raw) {
+      const defaults = {...DEFAULT_SETTINGS};
+      saveCurrentSettings(defaults, isTest);
+      return defaults;
+    }
     const parsed = JSON.parse(raw);
     return {
       lowRate: Number(parsed.lowRate) || DEFAULT_SETTINGS.lowRate,
@@ -207,7 +277,9 @@ export function loadCurrentSettings(isTest: boolean): RateSettings {
       extraDoseWaitHours: Math.min(8, Math.max(2, Math.round(Number(parsed.extraDoseWaitHours) || 2))),
     };
   } catch {
-    return DEFAULT_SETTINGS;
+    const defaults = {...DEFAULT_SETTINGS};
+    saveCurrentSettings(defaults, isTest);
+    return defaults;
   }
 }
 
@@ -216,18 +288,24 @@ export function saveCurrentSettings(settings: RateSettings, isTest: boolean): vo
   localStorage.setItem(key, JSON.stringify(settings));
 }
 
-// Load pump state based on mode
+// Load pump state based on mode, reconciling elapsed running time and persisting back to storage
 export function loadCurrentPumpState(isTest: boolean): PumpState {
   const key = isTest ? STORAGE_KEYS.TEST_PUMP_STATE : STORAGE_KEYS.REAL_PUMP_STATE;
   try {
     const raw = localStorage.getItem(key);
     if (!raw) {
-      return isTest ? generateDefaultTestPumpState() : generateDefaultRealPumpState();
+      const fallback = isTest ? generateDefaultTestPumpState() : generateDefaultRealPumpState();
+      saveCurrentPumpState(fallback, isTest);
+      return fallback;
     }
-    const parsed = JSON.parse(raw);
-    return parsed;
+    const parsed: PumpState = JSON.parse(raw);
+    const reconciled = reconcilePumpState(parsed);
+    saveCurrentPumpState(reconciled, isTest);
+    return reconciled;
   } catch {
-    return isTest ? generateDefaultTestPumpState() : generateDefaultRealPumpState();
+    const fallback = isTest ? generateDefaultTestPumpState() : generateDefaultRealPumpState();
+    saveCurrentPumpState(fallback, isTest);
+    return fallback;
   }
 }
 
@@ -245,16 +323,29 @@ export function loadCurrentEvents(isTest: boolean): LogEvent[] {
       if (isTest) {
         // Initialize test data once
         const testEvents = generateTestEvents();
-        localStorage.setItem(STORAGE_KEYS.TEST_EVENTS, JSON.stringify(testEvents));
+        saveCurrentEvents(testEvents, true);
         return testEvents;
       }
       // Real data starts with no historic data
+      saveCurrentEvents([], false);
       return [];
     }
     const list: LogEvent[] = JSON.parse(raw);
-    return list;
+    // Keep only events within 90 days and persist if pruned
+    const cutoffTime = Date.now() - 90 * 24 * 3600 * 1000;
+    const valid = list.filter((ev) => new Date(ev.timestamp).getTime() >= cutoffTime);
+    if (valid.length !== list.length) {
+      localStorage.setItem(key, JSON.stringify(valid));
+    }
+    return valid;
   } catch {
-    return isTest ? generateTestEvents() : [];
+    if (isTest) {
+      const testEvents = generateTestEvents();
+      saveCurrentEvents(testEvents, true);
+      return testEvents;
+    }
+    saveCurrentEvents([], false);
+    return [];
   }
 }
 
@@ -285,17 +376,19 @@ export function switchMode(
   newEvents: LogEvent[];
   newSettings: RateSettings;
 } {
+  const reconciledCurrent = reconcilePumpState(currentPumpState);
+
   if (toTest) {
     // 1. Save the CURRENT REAL data before switching
-    saveCurrentPumpState(currentPumpState, false);
+    saveCurrentPumpState(reconciledCurrent, false);
     saveCurrentEvents(currentEvents, false);
     saveCurrentSettings(currentSettings, false);
     setTestModeActive(true);
 
     // 2. Load or seed test data
-    let testPumpState = loadCurrentPumpState(true);
+    const testPumpState = loadCurrentPumpState(true);
     let testEvents = loadCurrentEvents(true);
-    let testSettings = loadCurrentSettings(true);
+    const testSettings = loadCurrentSettings(true);
 
     // If test events are empty, generate fresh test dataset
     if (testEvents.length === 0) {
@@ -310,12 +403,12 @@ export function switchMode(
     };
   } else {
     // 1. Save current test state
-    saveCurrentPumpState(currentPumpState, true);
+    saveCurrentPumpState(reconciledCurrent, true);
     saveCurrentEvents(currentEvents, true);
     saveCurrentSettings(currentSettings, true);
     setTestModeActive(false);
 
-    // 2. Resume with real data
+    // 2. Resume with real data (reconciled for any elapsed time)
     const realPumpState = loadCurrentPumpState(false);
     const realEvents = loadCurrentEvents(false);
     const realSettings = loadCurrentSettings(false);

@@ -19,6 +19,7 @@ import {CannulaGraphic} from './CannulaGraphic';
 import {
   calculateSyringeStatus,
   getTodayExtraDoses,
+  reconcilePumpState,
 } from '../services/storage';
 import {
   Play,
@@ -98,18 +99,18 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
     if (level === 'base') newRate = settings.baseRate;
     if (level === 'high') newRate = settings.highRate;
 
+    const reconciled = reconcilePumpState(pumpState);
     const updatedState: PumpState = {
-      ...pumpState,
+      ...reconciled,
       currentLevel: level,
       currentRate: newRate,
-      lastTickTimestamp: new Date().toISOString(),
     };
     onUpdatePumpState(updatedState);
 
     onAddEvent({
       id: `evt_rate_${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      effectiveTime: new Date().toISOString(),
+      timestamp: reconciled.lastTickTimestamp,
+      effectiveTime: reconciled.lastTickTimestamp,
       type: 'rate_change',
       details: {
         rateLevel: level,
@@ -122,11 +123,12 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
 
   // Handle pump toggle (Start/Stop)
   const handleTogglePump = () => {
-    const nextIsRunning = !pumpState.isRunning;
-    const nowIso = new Date().toISOString();
+    const reconciled = reconcilePumpState(pumpState);
+    const nextIsRunning = !reconciled.isRunning;
+    const nowIso = reconciled.lastTickTimestamp;
 
     const updatedState: PumpState = {
-      ...pumpState,
+      ...reconciled,
       isRunning: nextIsRunning,
       lastStateChange: nowIso,
       lastTickTimestamp: nowIso,
@@ -139,15 +141,16 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
       effectiveTime: nowIso,
       type: nextIsRunning ? 'pump_start' : 'pump_stop',
       details: {
-        rateValue: pumpState.currentRate,
-        rateLevel: pumpState.currentLevel,
+        rateValue: reconciled.currentRate,
+        rateLevel: reconciled.currentLevel,
       },
     });
   };
 
   // Handle Extra Dose record
   const handleTakeExtraDose = () => {
-    const nowIso = new Date().toISOString();
+    const reconciled = reconcilePumpState(pumpState);
+    const nowIso = reconciled.lastTickTimestamp;
     const doseAmount = settings.extraDoseAmount;
 
     // Immediately record event
@@ -164,8 +167,8 @@ export const MainTracker: React.FC<MainTrackerProps> = ({
 
     // Deduct dose from syringe
     const updatedState: PumpState = {
-      ...pumpState,
-      syringeInfusedVolume: pumpState.syringeInfusedVolume + doseAmount,
+      ...reconciled,
+      syringeInfusedVolume: Math.min(10.0, reconciled.syringeInfusedVolume + doseAmount),
       lastTickTimestamp: nowIso,
     };
     onUpdatePumpState(updatedState);

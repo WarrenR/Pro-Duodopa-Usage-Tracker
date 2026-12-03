@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, {useState} from 'react';
+import React, {useState, useEffect} from 'react';
 import {RateSettings} from '../types/produodopa';
 import {DEFAULT_SETTINGS} from '../services/storage';
 import {
@@ -47,6 +47,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [modeSuccess, setModeSuccess] = useState<string | null>(null);
+
+  // Sync local form fields whenever active settings change (e.g. mode switch, CSV import, or storage sync)
+  useEffect(() => {
+    setLowRate(settings.lowRate.toString());
+    setBaseRate(settings.baseRate.toString());
+    setHighRate(settings.highRate.toString());
+    setExtraDoseAmount(settings.extraDoseAmount.toString());
+    setExtraDoseWaitHours(settings.extraDoseWaitHours);
+  }, [settings]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
